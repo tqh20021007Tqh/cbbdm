@@ -1,0 +1,127 @@
+# Latent Brownian Bridge Diffusion Model Template (Latent Space)
+runner: "BBDMRunner"
+training:
+  n_epochs: 24  # 可根据需求调整训练轮数
+  n_steps: 99999999
+  save_interval: 1  # 每1个epoch保存一次模型
+  sample_interval: 1  # 每1个epoch生成样本
+  validation_interval: 1  # 每1个epoch验证
+  accumulate_grad_batches: 2  # 梯度累积，等效增大batch_size
+
+testing:
+  clip_denoised: False
+  sample_num: 1  # 测试时每个输入生成1个样本
+
+data:
+  dataset_name: 'Skull2Face'  # 自定义数据集名称
+  dataset_type: 'SkulltoFace'  # 对应步骤2中注册的数据集类名
+  dataset_config:
+    dataset_path: 'data'  # 数据集根目录（你的data文件夹路径）
+    image_size: 256  # 图片尺寸改为256×256
+    channels: 3  # RGB三通道
+    to_normal: True  # 归一化到[-1,1]（与原项目保持一致）
+    flip: True  # 训练时随机水平翻转增强
+  train:
+    batch_size: 1  # 根据GPU显存调整（256尺寸建议4-8）
+    shuffle: True
+  val:
+    batch_size: 1
+    shuffle: False  # 验证集无需打乱
+  test:
+    batch_size: 1
+    shuffle: False
+
+model:
+  model_name: "LBBDM-Skull2Face"  # 结果保存路径的标识
+  model_type: "LBBDM"  # 保持原模型类型
+  latent_before_quant_conv: False
+  normalize_latent: False
+  only_load_latent_mean_std: False
+  # model_load_path:  # 预训练模型路径（首次训练无需填写）
+  # optim_sche_load_path:  # 优化器状态路径（首次训练无需填写）
+
+  EMA:
+    use_ema: True  # 使用指数移动平均模型
+    ema_decay: 0.995
+    update_ema_interval: 8  # 每8步更新一次EMA
+    start_ema_step: 30000  # 30000步后开始更新EMA
+
+  CondStageParams:
+    n_stages: 2  # 条件网络阶段数
+    in_channels: 3  # 输入（颅骨）通道数
+    out_channels: 3  # 输出（颅面）通道数
+
+  VQGAN:
+    params:
+      # 若使用预训练VQGAN，需替换为实际权重路径；若无则保持默认
+      ckpt_path: '/root/autodl-tmp/ConditionalBBDM-for-VHR-SAR-to-Optical-main/VQGAN/model.ckpt'
+      embed_dim: 3
+      n_embed: 8192
+      ddconfig:
+        double_z: false
+        z_channels: 3
+        resolution: 256  # VQGAN输入尺寸改为256
+        in_channels: 3
+        out_ch: 3
+        ch: 128  # 基础通道数
+        ch_mult: !!python/tuple
+          - 1
+          - 2
+          - 4  # 通道倍增系数（适配256尺寸）
+        num_res_blocks: 2
+        attn_resolutions: [ ]  # 无需注意力机制（256尺寸足够）
+        dropout: 0.0
+
+      lossconfig:
+        target: torch.nn.Identity  # 仅加载VQGAN权重，不训练
+
+  BB:
+    optimizer:
+      weight_decay: 0.000
+      optimizer: 'Adam'
+      lr: 1.e-4  # 学习率
+      beta1: 0.9
+
+    lr_scheduler:
+      factor: 0.5  # 学习率衰减系数
+      patience: 3000  # 3000步无提升则衰减
+      threshold: 0.0001
+      cooldown: 3000
+      min_lr: 5.e-7  # 最小学习率
+
+    params:
+      mt_type: 'linear'  # 时间编码类型
+      objective: 'grad'  # 扩散目标（梯度预测）
+      loss_type: 'l1'  # 损失函数（L1更适合细节保留）
+
+      skip_sample: True
+      sample_type: 'linear'
+      sample_step: 200  # 采样步数
+
+      num_timesteps: 1000  # 扩散总步数
+      eta: 1.0  # DDIM采样参数（1.0为纯DDPM）
+      max_var: 1.0
+
+      UNetParams:
+        image_size: 64  #  latent空间尺寸（256 / 4 = 64，因ch_mult最大为4）
+        in_channels: 6  # 3（输入latent）+3（条件latent）
+        model_channels: 128
+        out_channels: 3  # 输出latent通道数
+        num_res_blocks: 2
+        attention_resolutions: !!python/tuple
+          - 32
+          - 16
+          - 8  # 在这些尺寸使用注意力
+        channel_mult: !!python/tuple
+          - 1
+          - 4
+          - 8  # 适配64尺寸的通道倍增
+        conv_resample: True
+        dims: 2
+        num_heads: 8
+        num_head_channels: 64
+        use_scale_shift_norm: True
+        resblock_updown: True
+        use_spatial_transformer: False
+        context_dim:
+        condition_key: "SpatialRescaler"  # 条件处理方式（保持默认）

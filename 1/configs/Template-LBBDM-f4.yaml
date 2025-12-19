@@ -1,0 +1,138 @@
+# Latent Brownian Bridge Diffusion Model Template(Latent Space)
+runner: "BBDMRunner"
+training:
+  n_epochs: 24
+  n_steps: 99999999
+  save_interval: 1
+  sample_interval: 1
+  validation_interval: 1
+  accumulate_grad_batches: 2
+  # 新增：关闭混合精度 + 梯度裁剪（适配PConv/DSPM）
+  use_amp: False
+  grad_clip_norm: 1.0
+  # 分布式训练适配（避免多卡显存不均）
+  use_DDP: False
+  local_rank: 0
+
+testing:
+  clip_denoised: False
+  sample_num: 1
+
+data:
+  dataset_name: 'dataset_name'
+  dataset_type: 'custom_aligned'
+  dataset_config:
+    dataset_path: '/root/autodl-tmp/ConditionalBBDM-for-VHR-SAR-to-Optical-main/data'
+    image_size: 256
+    channels: 3
+    to_normal: True
+    flip: True
+  train:
+    batch_size: 32 # 降低至4，解决PConv/DSPM显存溢出
+    shuffle: True
+    num_workers: 0  # 关闭多线程，避免数据加载尺寸错误
+  val:
+    batch_size: 32  # 验证集同步降低batch_size
+    shuffle: True
+    num_workers: 0
+  test:
+    batch_size: 32 # 测试集同步降低batch_size
+#    shuffle: False
+
+model:
+  model_name: "LBBDM-f4" # part of result path
+  model_type: "LBBDM" # specify a module
+  latent_before_quant_conv: False
+  normalize_latent: False
+  only_load_latent_mean_std: False
+  # model_load_path:  # model checkpoint path
+  # optim_sche_load_path:  # optimizer scheduler checkpoint path
+
+  EMA:
+    use_ema: True
+    ema_decay: 0.995
+    update_ema_interval: 8 # step
+    start_ema_step: 30000
+
+  CondStageParams:
+    n_stages: 2
+    in_channels: 3
+    out_channels: 3
+
+  VQGAN:
+    params:
+      ckpt_path: 'results/VQGAN/CelebAMaskHQ-f4.ckpt'
+      embed_dim: 3
+      n_embed: 8192
+      ddconfig:
+        double_z: false
+        z_channels: 3
+        resolution: 256
+        in_channels: 3
+        out_ch: 3
+        ch: 128
+        ch_mult: !!python/tuple
+          - 1
+          - 2
+          - 4
+        num_res_blocks: 2
+        attn_resolutions: [ ]
+        dropout: 0.0
+
+      lossconfig:
+        target: torch.nn.Identity
+
+  BB:
+    optimizer:
+      weight_decay: 0.000
+      optimizer: 'Adam'  # 保留Adam，避免AdamW的CosineAnnealingLR适配问题
+      lr: 1.e-4
+      beta1: 0.9
+
+    lr_scheduler:
+      factor: 0.5
+      patience: 3000
+      threshold: 0.0001
+      cooldown: 3000
+      min_lr: 5.e-7
+
+    params:
+      mt_type: 'linear' # options {'linear', 'sin'}
+      objective: 'grad' # options {'grad', 'noise', 'ysubx'}
+      loss_type: 'l1' # 改用L1损失，适配PConv的细节捕捉（原L2易模糊）
+      skip_sample: True
+      sample_type: 'linear' # options {"linear", "sin"}
+      sample_step: 200
+      num_timesteps: 1000 # timesteps（保留，保证时间步emb维度匹配）
+      eta: 1.0 # DDIM reverse process eta
+      max_var: 1.0 # maximum variance
+
+      # 核心修改：UNet参数适配PConv/DSPM/HFFE/HFFD（仅保留原UNetModel识别的参数）
+      UNetParams:
+        image_size: 64
+        in_channels: 3
+        model_channels: 128  # 基础通道数，匹配底层PConv（≤128）
+        out_channels: 3
+        num_res_blocks: 2
+        attention_resolutions: !!python/tuple
+          - 32
+          - 16
+          - 8
+        channel_mult: !!python/tuple
+          - 1  # 底层（64→128，≤128，用PConv）
+          - 4  # 中层（128→512，>128，用DSPM）
+          - 8  # 上层（512→1024，保留原卷积+注意力）
+        conv_resample: True
+        dims: 2
+        num_heads: 8
+        num_head_channels: 64
+        use_scale_shift_norm: True
+        resblock_updown: True
+        use_spatial_transformer: False
+        context_dim: null
+        condition_key: "nocond" # options {"SpatialRescaler", "first_stage", "nocond"}
+        # 已删除：原UNetModel不识别的自定义参数（避免unexpected keyword argument报错）
+        # pconv_bottom_channels: 128
+        # dspm_mid_layers: [1]
+        # hffe_align_size: True
+        # hffd_dilation_rates: [1,2,4]
